@@ -134,7 +134,7 @@ for link in /etc/systemd/system/paths.target.wants/session-ops@*.path; do
 done
 systemctl disable --now session-ops-queue.timer zendesk-relay.service session-ops-discord.service
 for repo in session-android session-ios session-localization session-desktop-dynamic-assets \
-    session-desktop session-app session-website session-appium session-playwright; do
+    session-desktop session-app session-website session-appium; do
   gh pr list -R "session-foundation/$repo" --state open --json number,headRefName \
     -q '.[] | select(.headRefName | startswith("rehearsal/")) | .number' |
     xargs -r -I{} gh pr close -R "session-foundation/$repo" {} --delete-branch
