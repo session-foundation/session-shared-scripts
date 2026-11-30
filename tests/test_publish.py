@@ -650,18 +650,18 @@ class TestCrowdinSync(RepoTest):
         self.assertEqual(set(outcome.failures()), {"ios", "report"})
 
     def test_a_run_that_changes_nothing_still_posts(self):
-        self.run_sync("--only", "playwright")
+        self.run_sync("--only", "appium")
         self.work = tempfile.mkdtemp(dir=self.root)
-        outcome, _ = self.run_sync("--only", "playwright")
+        outcome, _ = self.run_sync("--only", "appium")
         self.assertEqual(outcome.failures(), {})
         (message,) = self.posted
-        self.assertIn("session-foundation/session-playwright: update-localization already up to date",
+        self.assertIn("session-foundation/session-appium: update-localization already up to date",
                       message["content"])
 
     def test_a_bump_alone_moves_to_localizations_tip(self):
-        outcome, _ = self.run_sync("--only", "playwright")
+        outcome, _ = self.run_sync("--only", "appium")
         self.assertEqual(outcome.failures(), {})
-        self.assertEqual(self.bumped("playwright"), tip(self.localization, "main"))
+        self.assertEqual(self.bumped("appium"), tip(self.localization, "main"))
         self.assertEqual(self.branches("session-desktop"), ["dev"])
 
     def test_nothing_is_bumped_when_localization_fails(self):

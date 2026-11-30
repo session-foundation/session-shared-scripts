@@ -40,7 +40,6 @@ PUBLISHABLE = {
     "session-app": {"update-localization": BOT},
     "session-website": {"update-localization": BOT},
     "session-appium": {"update-localization": BOT},
-    "session-playwright": {"update-localization": BOT},
 }
 
 

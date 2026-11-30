@@ -6,7 +6,7 @@ platform's strings, and publish them.
   feature/update-crowdin-translations, rebuilt from `dev` each run.
 - session-localization gets a commit straight onto `main`.
 - The clients holding session-localization as a submodule (session-desktop,
-  session-app, session-website, session-appium, session-playwright) each get a pull request from
+  session-app, session-website, session-appium) each get a pull request from
   update-localization moving it to that commit, or to `main`'s tip when this run
   leaves localization out.
 
@@ -67,8 +67,6 @@ CLIENTS = {
                                 "packages/localization/src/localization-src"),
     "website": submodules.Submodule("session-website", "main", "lib/app_localization"),
     "appium": submodules.Submodule("session-appium", "main", "run/localizer/lib"),
-    "playwright": submodules.Submodule("session-playwright", "main",
-                                       "tests/localization/lib"),
 }
 
 TARGETS = ("android", "ios", "localization", *CLIENTS)

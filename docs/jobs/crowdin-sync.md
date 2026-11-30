@@ -12,7 +12,6 @@ commit just pushed:
 | `app` | session-app | `main` | `packages/localization/src/localization-src` |
 | `website` | session-website | `main` | `lib/app_localization` |
 | `appium` | session-appium | `main` | `run/localizer/lib` |
-| `playwright` | session-playwright | `main` | `tests/localization/lib` |
 
 | | |
 | --- | --- |
@@ -42,8 +41,8 @@ each run and force-pushed: the branch is the job's, and nobody else commits to i
 unchanged tree is not pushed again, and a run with nothing to change closes the pull
 request and deletes the branch. Android's own CI validates its pull request, so no
 Gradle build runs here. The bumps follow the same rules from `update-localization`,
-rebuilt from each client's base; appium's and playwright's assertions follow the
-strings, so their pull request may need test fixes before it merges.
+rebuilt from each client's base; appium's assertions follow the
+strings, so its pull request may need test fixes before it merges.
 
 ## Publishing
 
