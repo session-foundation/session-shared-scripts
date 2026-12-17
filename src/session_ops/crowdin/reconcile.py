@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-Reconcile the open duplicate-translation slots with Crowdin, and post what changed.
+Reconcile the open duplicate-translation slots with Crowdin, and post what changed,
+followed by each locale's count of strings waiting for approval.
 
 Every string of every scanned locale is judged against the state: slots newly holding
 2+ translations are posted as new, slots no longer holding them as resolved, and
@@ -39,6 +40,10 @@ from session_ops.shared.env import get_env
 
 DEFAULT_PROJECT = "618696"
 CROQL = 'count of translations where ( language = @language:"{lang}" ) > 1'
+# Translated, with no approved translation: what an approved-only export leaves out.
+UNAPPROVED_CROQL = ('count of translations where ( language = @language:"{lang}" ) > 0 and '
+                    'count of translations where ( language = @language:"{lang}" and '
+                    'count of approvals > 0 ) = 0')
 
 
 def crowdin_client(token, project_id):
@@ -50,6 +55,12 @@ def candidates(client, lang, string_ids, use_croql):
         return list(string_ids)
     rows = sdk.fetch_all(client.source_strings, "list_strings", croql=CROQL.format(lang=lang))
     return [row["id"] for row in rows]
+
+
+def count_unapproved(client, lang):
+    rows = sdk.fetch_all(client.source_strings, "list_strings",
+                         croql=UNAPPROVED_CROQL.format(lang=lang))
+    return sum(1 for row in rows if not row.get("isHidden"))
 
 
 def scan_locale(client, project, lang, strings, use_croql, max_workers):
@@ -130,7 +141,7 @@ def reconcile(args):
                for s in sdk.fetch_all(client.source_strings, "list_strings")}
     print(f"{len(strings)} strings, {len(locales)} locale(s)", file=sys.stderr)
 
-    findings, judged = [], set()
+    findings, judged, unapproved, uncounted = [], set(), {}, []
     for lang in locales:
         try:
             found, scanned = scan_locale(client, project, lang, strings, args.croql,
@@ -138,9 +149,18 @@ def reconcile(args):
         except sdk.APIException as exc:
             print(f"[{lang}] skipped, left unjudged: {exc.http_status} "
                   f"{sdk.error_message(exc)}", file=sys.stderr)
+            uncounted.append(lang)
             continue
         findings += found
         judged |= scanned
+        if args.seed:
+            continue
+        try:
+            unapproved[lang] = count_unapproved(client, lang)
+        except sdk.APIException as exc:
+            print(f"[{lang}] unapproved count skipped: {exc.http_status} "
+                  f"{sdk.error_message(exc)}", file=sys.stderr)
+            uncounted.append(lang)
     if not judged:
         sys.exit("No locale could be scanned.")
 
@@ -150,13 +170,15 @@ def reconcile(args):
     print(f"{len(opened)} opened, {len(resolved)} resolved, "
           f"{len(state['slots'])} open", file=sys.stderr)
     if args.dry_run:
-        messages = duplicates.build_messages(opened, resolved, len(state["slots"]), project)
+        messages = duplicates.build_messages(opened, resolved, len(state["slots"]), project,
+                                             unapproved, uncounted)
         print(json.dumps(messages, indent=2, ensure_ascii=False))
         return
     if args.seed:
         duplicates.save(args.state, state)
         return
-    messages = duplicates.build_messages(opened, resolved, len(state["slots"]), project)
+    messages = duplicates.build_messages(opened, resolved, len(state["slots"]), project,
+                                         unapproved, uncounted)
     if not (opened or resolved):
         # Nothing a rerun would need to repost, so a lost summary costs no state.
         duplicates.save(args.state, state)
