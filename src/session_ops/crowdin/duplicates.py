@@ -1,5 +1,6 @@
 """Crowdin string slots holding more than one translation: finding them, remembering
-which are open, and telling Discord what changed.
+which are open, and telling Discord what changed. The same post counts each locale's
+strings still waiting for approval, which the export leaves out.
 
 A slot is (string, locale, plural category). Exactly one translation per slot is the
 goal, so a slot with two or more needs someone to choose the keeper.
@@ -19,6 +20,9 @@ from session_ops.shared.discord import clip
 
 STATE_VERSION = 1
 OPEN_COLOR, RESOLVED_COLOR, UNCHANGED_COLOR = 0xE67E22, 0x2ECC71, 0x95A5A6
+UNAPPROVED_COLOR = 0x3498DB
+# The editor's "Not approved" basic filter; Crowdin does not document these codes.
+NOT_APPROVED_FILTER = "filter=basic&value=5"
 # A locale's slots listed one by one; past this, a count and the locale's editor. A burst
 # (a bulk import, a whole locale reviewed at once) then stays a message, not a flood that
 # outruns Discord's per-channel rate limit.
@@ -89,6 +93,9 @@ class Project:
 
     def editor_url(self, lang, sid):
         return f"{self.locale_url(lang)}#{sid}"
+
+    def unapproved_url(self, lang):
+        return f"{self.locale_url(lang)}?{NOT_APPROVED_FILTER}"
 
 
 # ---- State -------------------------------------------------------------------
@@ -203,15 +210,38 @@ def section_embeds(slots, project, title, color, suffix):
     return embeds
 
 
-def build_messages(opened, resolved, still_open, project):
-    """Discord payloads for what changed, or a one-line summary when nothing did."""
+def unapproved_embeds(unapproved, project):
+    """The locales with strings waiting for approval, most first, each linked to the
+    editor filtered to them. Split across embeds as the lines outgrow one."""
+    title = "✅ Crowdin: translations to approve"
+    waiting = {lang: n for lang, n in unapproved.items() if n}
+    if not waiting:
+        return [{"title": title, "description": "Nothing waiting for approval.",
+                 "color": UNAPPROVED_COLOR}]
+    chunks = [[f"**{sum(waiting.values())}** string(s) in **{len(waiting)}** locale(s) are "
+               "translated but not approved. The export leaves them out, so the apps show "
+               "English until a proofreader approves them."]]
+    for lang, n in sorted(waiting.items(), key=lambda item: (-item[1], item[0])):
+        line = f"• [{lang}]({project.unapproved_url(lang)}): **{n}**"
+        if discord.text_len("\n".join([*chunks[-1], line])) > discord.MAX_EMBED_DESCRIPTION_CHARS:
+            chunks.append([])
+        chunks[-1].append(line)
+    embeds = [{"description": "\n".join(chunk), "color": UNAPPROVED_COLOR} for chunk in chunks]
+    embeds[0]["title"] = title
+    return embeds
+
+
+def build_messages(opened, resolved, still_open, project, unapproved=None):
+    """Discord payloads for what changed, or a one-line summary when nothing did, then
+    the approval backlog when `unapproved` (locale to string count) is given."""
+    tail = unapproved_embeds(unapproved, project) if unapproved is not None else []
     if not opened and not resolved:
         # Posted anyway: a silent run looks the same as one that never happened.
         return discord.pack_embeds([{
             "title": "🈳 Crowdin: translations to choose between",
             "description": f"No change since the last run. **{still_open}** open in total.",
             "color": UNCHANGED_COLOR,
-        }])
+        }, *tail])
     summary = {
         "title": "🈳 Crowdin: translations to choose between",
         "description": (
@@ -226,7 +256,7 @@ def build_messages(opened, resolved, still_open, project):
                              OPEN_COLOR, lambda s: f" — **{s['count']}** translations")
     embeds += section_embeds(resolved, project, lambda lang, n: f"{lang} — {n} resolved",
                              RESOLVED_COLOR, lambda s: "")
-    return discord.pack_embeds(embeds)
+    return discord.pack_embeds(embeds + tail)
 
 
 def now():

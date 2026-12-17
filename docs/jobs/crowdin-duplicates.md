@@ -4,6 +4,11 @@ Posts the Crowdin string slots that hold more than one translation, so someone c
 one and delete the rest: exactly one translation per string, and per plural category
 for a plural string, is what gets exported. A slot is (string, locale, plural category).
 
+The same post counts, per locale, the strings translated but not yet approved, each
+locale linked to the editor with its "Not approved" filter on (`filter=basic&value=5`,
+a code Crowdin does not document). The export takes approved translations only, so
+these show in English in the apps until a proofreader approves them.
+
 | | |
 | --- | --- |
 | Runs | `session-ops-queue.timer`, Mon–Fri from 10:00 Australia/Melbourne, last |
@@ -42,7 +47,8 @@ a planted second suggestion on a singular string in `fr` was the one singular ca
 across all 80 locales, and both found the same slot.
 
 A full run takes about 9 minutes, most of it the two listings each locale costs before
-its candidates. Without `--croql`, a locale is one request per string: about a minute
+its candidates. The unapproved count adds one CroQL query per locale; a locale whose
+query fails is left out of the count rather than failing the run. Without `--croql`, a locale is one request per string: about a minute
 each, and 85 minutes for the whole project.
 To check the narrowing again, compare one locale with and without it, posting and
 writing nothing (as the `crowdin` user, with `crowdin.env` loaded):

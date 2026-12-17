@@ -108,6 +108,50 @@ class TestMessages(unittest.TestCase):
         self.assertEqual(len([e for m in messages for e in m["embeds"]]), 81)
 
 
+class TestUnapprovedMessages(unittest.TestCase):
+    def embeds(self, unapproved, project=PROJECT):
+        messages = duplicates.build_messages([], [], 0, project, unapproved)
+        return [e for m in messages for e in m["embeds"]][1:]
+
+    def test_each_locale_links_to_the_editor_filtered_to_not_approved(self):
+        (embed,) = self.embeds({"de": 3})
+        self.assertEqual(embed["title"], "✅ Crowdin: translations to approve")
+        self.assertIn("**3** string(s) in **1** locale(s)", embed["description"])
+        self.assertIn("• [de](https://crowdin.com/editor/p/all/en-de?filter=basic&value=5): **3**",
+                      embed["description"])
+
+    def test_locales_are_listed_most_waiting_first_and_empty_ones_left_out(self):
+        langs = ["de", "fr", "cs"]
+        project = duplicates.Project({
+            "identifier": "p", "sourceLanguage": {"id": "en"}, "targetLanguageIds": langs,
+            "targetLanguages": [{"id": lang} for lang in langs]})
+        (embed,) = self.embeds({"de": 2, "fr": 0, "cs": 9}, project)
+        listed = [line.split("]")[0][3:] for line in embed["description"].split("\n")[1:]]
+        self.assertEqual(listed, ["cs", "de"])
+
+    def test_nothing_waiting_still_says_so(self):
+        (embed,) = self.embeds({"de": 0})
+        self.assertEqual(embed["description"], "Nothing waiting for approval.")
+
+    def test_without_counts_the_post_is_unchanged(self):
+        self.assertEqual(self.embeds(None), [])
+
+    def test_every_locale_waiting_stays_within_discords_limits(self):
+        langs = [f"locale-{n}" for n in range(80)]
+        project = duplicates.Project({
+            "identifier": "session-crossplatform-strings", "sourceLanguage": {"id": "en"},
+            "targetLanguageIds": langs, "targetLanguages": [{"id": lang} for lang in langs]})
+        messages = duplicates.build_messages([], [], 0, project,
+                                             {lang: 1000 + n for n, lang in enumerate(langs)})
+        embeds = [e for m in messages for e in m["embeds"]][1:]
+        self.assertGreater(len(embeds), 1)
+        self.assertTrue(all(discord.text_len(e["description"])
+                            <= discord.MAX_EMBED_DESCRIPTION_CHARS for e in embeds))
+        self.assertTrue(all(sum(discord.embed_len(e) for e in m["embeds"])
+                            <= discord.MAX_EMBEDS_TEXT_CHARS for m in messages))
+        self.assertEqual(sum(e["description"].count("• ") for e in embeds), 80)
+
+
 def recording(changes=None):
     """The recording, with some strings' German translations replaced."""
     exchanges = copy.deepcopy(EXCHANGES)
@@ -180,7 +224,8 @@ class TestReconcile(unittest.TestCase):
                   for e in m["embeds"]]
         self.assertIn("**1** slot(s) newly holding 2+ translations, **1** resolved",
                       embeds[0]["description"])
-        self.assertEqual([e["title"] for e in embeds[1:]], ["de — 1 new", "de — 1 resolved"])
+        self.assertEqual([e["title"] for e in embeds[1:]],
+                         ["de — 1 new", "de — 1 resolved", "✅ Crowdin: translations to approve"])
         self.assertIn("[attachmentsSaveError]", embeds[1]["description"])
         self.assertIn("[accept]", embeds[2]["description"])
         self.assertIn("101:de:", self.slots(), "a dry run writes nothing")
@@ -193,6 +238,25 @@ class TestReconcile(unittest.TestCase):
         (messages,) = [call.args[2] for call in post.call_args_list]
         self.assertIn("No change since the last run. **5** open in total.",
                       messages[0]["embeds"][0]["description"])
+
+    def test_a_run_posts_the_locales_unapproved_count_without_hidden_strings(self):
+        self.run_reconcile(recording(), "--seed")
+        embeds = [e for m in json.loads(self.run_reconcile(recording(), "--dry-run"))
+                  for e in m["embeds"]]
+        self.assertEqual(embeds[-1]["title"], "✅ Crowdin: translations to approve")
+        self.assertIn("[de](https://crowdin.com/editor/session-crossplatform-strings/all/en-de"
+                      "?filter=basic&value=5): **2**", embeds[-1]["description"])
+
+    def test_a_failed_unapproved_count_leaves_the_locale_out_and_the_run_goes_on(self):
+        self.run_reconcile(recording(), "--seed")
+        exchanges = recording()
+        for ex in exchanges:
+            if "count of approvals" in (ex.get("params") or {}).get("croql", ""):
+                ex["response"] = {"status": 403, "json": {"error": {"message": "no", "code": 403}}}
+        embeds = [e for m in json.loads(self.run_reconcile(exchanges, "--dry-run"))
+                  for e in m["embeds"]]
+        self.assertIn("No change since the last run.", embeds[0]["description"])
+        self.assertEqual(embeds[-1]["description"], "Nothing waiting for approval.")
 
     def test_an_unchanged_run_saves_its_state_even_when_discord_is_down(self):
         self.run_reconcile(recording(), "--seed")
