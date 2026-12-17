@@ -48,7 +48,8 @@ across all 80 locales, and both found the same slot.
 
 A full run takes about 9 minutes, most of it the two listings each locale costs before
 its candidates. The unapproved count adds one CroQL query per locale; a locale whose
-query fails is left out of the count rather than failing the run. Without `--croql`, a locale is one request per string: about a minute
+query fails, or whose scan failed, is named in the post as not counted rather than
+failing the run. Without `--croql`, a locale is one request per string: about a minute
 each, and 85 minutes for the whole project.
 To check the narrowing again, compare one locale with and without it, posting and
 writing nothing (as the `crowdin` user, with `crowdin.env` loaded):

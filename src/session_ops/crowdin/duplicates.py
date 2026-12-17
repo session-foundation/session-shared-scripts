@@ -210,19 +210,30 @@ def section_embeds(slots, project, title, color, suffix):
     return embeds
 
 
-def unapproved_embeds(unapproved, project):
+def unapproved_embeds(unapproved, project, uncounted=()):
     """The locales with strings waiting for approval, most first, each linked to the
-    editor filtered to them. Split across embeds as the lines outgrow one."""
+    editor filtered to them, then the locales whose count failed. Split across embeds
+    as the lines outgrow one."""
     title = "✅ Crowdin: translations to approve"
     waiting = {lang: n for lang, n in unapproved.items() if n}
+    # A failed count is not a zero: saying "nothing waiting" over it hides the backlog.
+    not_counted = f"Not counted, the Crowdin query failed: {', '.join(sorted(uncounted))}."
+    if not unapproved and uncounted:
+        return [{"title": title, "description": f"Could not count unapproved strings. "
+                 f"{not_counted}", "color": UNAPPROVED_COLOR}]
     if not waiting:
-        return [{"title": title, "description": "Nothing waiting for approval.",
-                 "color": UNAPPROVED_COLOR}]
+        description = "Nothing waiting for approval."
+        if uncounted:
+            description += f" {not_counted}"
+        return [{"title": title, "description": description, "color": UNAPPROVED_COLOR}]
     chunks = [[f"**{sum(waiting.values())}** string(s) in **{len(waiting)}** locale(s) are "
                "translated but not approved. The export leaves them out, so the apps show "
                "English until a proofreader approves them."]]
-    for lang, n in sorted(waiting.items(), key=lambda item: (-item[1], item[0])):
-        line = f"• [{lang}]({project.unapproved_url(lang)}): **{n}**"
+    lines = [f"• [{lang}]({project.unapproved_url(lang)}): **{n}**"
+             for lang, n in sorted(waiting.items(), key=lambda item: (-item[1], item[0]))]
+    if uncounted:
+        lines.append(not_counted)
+    for line in lines:
         if discord.text_len("\n".join([*chunks[-1], line])) > discord.MAX_EMBED_DESCRIPTION_CHARS:
             chunks.append([])
         chunks[-1].append(line)
@@ -231,10 +242,12 @@ def unapproved_embeds(unapproved, project):
     return embeds
 
 
-def build_messages(opened, resolved, still_open, project, unapproved=None):
+def build_messages(opened, resolved, still_open, project, unapproved=None, uncounted=()):
     """Discord payloads for what changed, or a one-line summary when nothing did, then
-    the approval backlog when `unapproved` (locale to string count) is given."""
-    tail = unapproved_embeds(unapproved, project) if unapproved is not None else []
+    the approval backlog when `unapproved` (locale to string count) is given, naming
+    the `uncounted` locales whose count failed."""
+    tail = (unapproved_embeds(unapproved, project, uncounted)
+            if unapproved is not None else [])
     if not opened and not resolved:
         # Posted anyway: a silent run looks the same as one that never happened.
         return discord.pack_embeds([{

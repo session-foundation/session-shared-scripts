@@ -141,7 +141,7 @@ def reconcile(args):
                for s in sdk.fetch_all(client.source_strings, "list_strings")}
     print(f"{len(strings)} strings, {len(locales)} locale(s)", file=sys.stderr)
 
-    findings, judged, unapproved = [], set(), {}
+    findings, judged, unapproved, uncounted = [], set(), {}, []
     for lang in locales:
         try:
             found, scanned = scan_locale(client, project, lang, strings, args.croql,
@@ -149,6 +149,7 @@ def reconcile(args):
         except sdk.APIException as exc:
             print(f"[{lang}] skipped, left unjudged: {exc.http_status} "
                   f"{sdk.error_message(exc)}", file=sys.stderr)
+            uncounted.append(lang)
             continue
         findings += found
         judged |= scanned
@@ -159,6 +160,7 @@ def reconcile(args):
         except sdk.APIException as exc:
             print(f"[{lang}] unapproved count skipped: {exc.http_status} "
                   f"{sdk.error_message(exc)}", file=sys.stderr)
+            uncounted.append(lang)
     if not judged:
         sys.exit("No locale could be scanned.")
 
@@ -169,14 +171,14 @@ def reconcile(args):
           f"{len(state['slots'])} open", file=sys.stderr)
     if args.dry_run:
         messages = duplicates.build_messages(opened, resolved, len(state["slots"]), project,
-                                             unapproved)
+                                             unapproved, uncounted)
         print(json.dumps(messages, indent=2, ensure_ascii=False))
         return
     if args.seed:
         duplicates.save(args.state, state)
         return
     messages = duplicates.build_messages(opened, resolved, len(state["slots"]), project,
-                                         unapproved)
+                                         unapproved, uncounted)
     if not (opened or resolved):
         # Nothing a rerun would need to repost, so a lost summary costs no state.
         duplicates.save(args.state, state)

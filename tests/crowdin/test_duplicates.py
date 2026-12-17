@@ -109,8 +109,8 @@ class TestMessages(unittest.TestCase):
 
 
 class TestUnapprovedMessages(unittest.TestCase):
-    def embeds(self, unapproved, project=PROJECT):
-        messages = duplicates.build_messages([], [], 0, project, unapproved)
+    def embeds(self, unapproved, project=PROJECT, uncounted=()):
+        messages = duplicates.build_messages([], [], 0, project, unapproved, uncounted)
         return [e for m in messages for e in m["embeds"]][1:]
 
     def test_each_locale_links_to_the_editor_filtered_to_not_approved(self):
@@ -132,6 +132,21 @@ class TestUnapprovedMessages(unittest.TestCase):
     def test_nothing_waiting_still_says_so(self):
         (embed,) = self.embeds({"de": 0})
         self.assertEqual(embed["description"], "Nothing waiting for approval.")
+
+    def test_locales_whose_count_failed_are_named_after_the_waiting_ones(self):
+        (embed,) = self.embeds({"de": 3}, uncounted=["fr", "cs"])
+        self.assertTrue(embed["description"].endswith(
+            "\nNot counted, the Crowdin query failed: cs, fr."))
+
+    def test_nothing_waiting_in_the_counted_locales_still_names_the_uncounted_ones(self):
+        (embed,) = self.embeds({"de": 0}, uncounted=["fr"])
+        self.assertEqual(embed["description"], "Nothing waiting for approval. "
+                         "Not counted, the Crowdin query failed: fr.")
+
+    def test_no_locale_counted_is_not_reported_as_nothing_waiting(self):
+        (embed,) = self.embeds({}, uncounted=["de", "fr"])
+        self.assertEqual(embed["description"], "Could not count unapproved strings. "
+                         "Not counted, the Crowdin query failed: de, fr.")
 
     def test_without_counts_the_post_is_unchanged(self):
         self.assertEqual(self.embeds(None), [])
@@ -247,7 +262,7 @@ class TestReconcile(unittest.TestCase):
         self.assertIn("[de](https://crowdin.com/editor/session-crossplatform-strings/all/en-de"
                       "?filter=basic&value=5): **2**", embeds[-1]["description"])
 
-    def test_a_failed_unapproved_count_leaves_the_locale_out_and_the_run_goes_on(self):
+    def test_a_failed_unapproved_count_names_the_locale_and_the_run_goes_on(self):
         self.run_reconcile(recording(), "--seed")
         exchanges = recording()
         for ex in exchanges:
@@ -256,7 +271,8 @@ class TestReconcile(unittest.TestCase):
         embeds = [e for m in json.loads(self.run_reconcile(exchanges, "--dry-run"))
                   for e in m["embeds"]]
         self.assertIn("No change since the last run.", embeds[0]["description"])
-        self.assertEqual(embeds[-1]["description"], "Nothing waiting for approval.")
+        self.assertEqual(embeds[-1]["description"], "Could not count unapproved strings. "
+                         "Not counted, the Crowdin query failed: de.")
 
     def test_an_unchanged_run_saves_its_state_even_when_discord_is_down(self):
         self.run_reconcile(recording(), "--seed")
