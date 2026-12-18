@@ -6,9 +6,14 @@ Lists every open PR in the org's own repositories whose author is not a maintain
 grouped by repository, marking the ones never reported before and the ones that have
 moved since they were. Posted to a Discord webhook of its own.
 
+A PR has moved when its timeline holds an event inside the window: a commit, comment,
+review, label, close or the like. `updated_at` only shortlists the PRs whose timeline is
+worth fetching, because it also moves on changes no one made to the PR itself, such as
+GitHub retargeting every open PR when its base branch is deleted.
+
 --state is what makes the second of those answerable: it records what reached Discord
-and what each PR's updated_at was at the time, so a PR the digest already showed stays
-out until something happens to it. Without it every PR in the window reads as new.
+and when each PR last moved at the time, so a PR the digest already showed stays out
+until something happens to it. Without it every PR in the window reads as new.
 
 Who is a maintainer comes from maintainers.txt, one login per line; bot accounts are
 dropped on GitHub's own account type rather than by name. Forks, archived and private
@@ -183,9 +188,60 @@ def contributor_prs(items, repos, maintainers):
 
 
 def in_window(prs, cutoff):
-    """The PRs that have moved at all since the cutoff. A PR nobody has touched in
-    three days is not news, whatever its state here."""
+    """The PRs whose `updated_at` is past the cutoff: the shortlist whose timelines
+    are fetched. A PR nobody has touched in three days is not news."""
     return [pr for pr in prs if parse_time(pr["updated_at"]) >= cutoff]
+
+
+# Timeline events that are not something done to the PR: notification bookkeeping, and
+# other issues or commits mentioning it.
+PASSIVE_EVENTS = frozenset({"mentioned", "subscribed", "unsubscribed",
+                            "referenced", "cross-referenced"})
+
+
+def fetch_timeline(session, pr):
+    """Every event on the PR's timeline, oldest first."""
+    url = f"{pr['repository_url']}/issues/{pr['number']}/timeline"
+    events, page = [], 1
+    while True:
+        batch = fetch_json(session, url, params={"per_page": PER_PAGE, "page": page})
+        events += batch
+        if len(batch) < PER_PAGE:
+            return events
+        page += 1
+
+
+def event_times(event):
+    """When a timeline event happened; each kind keeps it in a field of its own.
+
+    A commit carries its committer date, not when it was pushed: one committed before
+    the window and pushed inside it does not count.
+    """
+    if event.get("event") == "committed":
+        return [(event.get("committer") or {}).get("date")]
+    if event.get("event") == "line-commented":
+        return [comment.get("created_at") for comment in event.get("comments") or []]
+    return [event.get("submitted_at") or event.get("created_at")]
+
+
+def last_activity(pr, timeline):
+    """When the PR last moved: its creation, or its latest event that is not passive."""
+    times = [pr["created_at"]]
+    for event in timeline:
+        if event.get("event") not in PASSIVE_EVENTS:
+            times += [time for time in event_times(event) if time]
+    return max(times, key=parse_time)
+
+
+def with_activity(session, prs, cutoff):
+    """The shortlisted PRs that really moved since the cutoff, each with its
+    `last_activity` set."""
+    moved = []
+    for pr in prs:
+        pr = dict(pr, last_activity=last_activity(pr, fetch_timeline(session, pr)))
+        if parse_time(pr["last_activity"]) >= cutoff:
+            moved.append(pr)
+    return moved
 
 
 def pr_id(pr):
@@ -193,15 +249,11 @@ def pr_id(pr):
 
 
 def activity_key(pr):
-    """The value a re-report is judged against.
+    """When the PR last moved, which a re-report is judged against.
 
-    `updated_at` moves on any change at all, so an edit that touches several PRs at
-    once — a label sweep, a base branch renamed — resurfaces every one of them. The
-    accurate alternative is the head SHA and the comment counts, which are not in the
-    search result and cost a request per PR that moved; this is the deliberate cheaper
-    half of that trade.
+    `updated_at` stands in for a PR whose timeline was not read.
     """
-    return pr.get("updated_at")
+    return pr.get("last_activity") or pr.get("updated_at")
 
 
 # ---- Dedup state -----------------------------------------------------------
@@ -224,7 +276,7 @@ def partition_by_state(prs, state):
         # Anything but an object (a hand edit) counts as unseen rather than crashing daily.
         if not isinstance(previous, dict):
             new.append(pr)
-        elif previous.get("updated_at") != activity_key(pr):
+        elif previous.get("last_activity") != activity_key(pr):
             changed.append(pr)
         else:
             unchanged.append(pr)
@@ -252,7 +304,7 @@ def window_start(state, now, window_hours, retention_days=DEFAULT_RETENTION_DAYS
 def save_state(path, state, reported, retention_days=DEFAULT_RETENTION_DAYS, covered=None):
     """Record `reported` as seen, and `covered` as the point reporting is complete to.
     Returns (kept, pruned)."""
-    records = {pr_id(pr): {"updated_at": activity_key(pr),
+    records = {pr_id(pr): {"last_activity": activity_key(pr),
                            # Not read back. The file is the first thing anyone opens
                            # when the digest reports the wrong thing, and an id
                            # alone identifies nothing.
@@ -299,7 +351,7 @@ def show_links(text):
 
 def build_pr_line(pr, now, is_new):
     marker = NEW_MARKER if is_new else UPDATED_MARKER
-    stamp = age(parse_time(pr["created_at"] if is_new else pr["updated_at"]), now)
+    stamp = age(parse_time(pr["created_at"] if is_new else activity_key(pr)), now)
     title = show_links(clip(pr.get("title"), TITLE_CHARS))
     if pr.get("draft"):
         title = f"[draft] {title}"
@@ -338,10 +390,10 @@ def group_by_repo(new, updated, now, max_chars=MAX_MESSAGE_TEXT_CHARS):
     repos = []
     for repo in sorted({repo_name(pr) for pr in new + updated}):
         entries = []
-        for prs, field, is_new in ((new, "created_at", True),
-                                   (updated, "updated_at", False)):
+        for prs, key, is_new in ((new, itemgetter("created_at"), True),
+                                 (updated, activity_key, False)):
             group = sorted((pr for pr in prs if repo_name(pr) == repo),
-                           key=itemgetter(field), reverse=True)
+                           key=key, reverse=True)
             entries += [(build_pr_line(pr, now, is_new), pr_id(pr)) for pr in group]
         repos.append((split_block(f"**{repo}**", entries, max_chars), len(entries)))
     repos.sort(key=lambda item: -item[1])
@@ -420,10 +472,13 @@ def main(argv=None):
     state = load_state(args.state)
     cutoff = window_start(state, now, args.window_hours, args.state_retention_days)
     window_hours = max(args.window_hours, round((now - cutoff).total_seconds() / 3600))
-    new, changed, unchanged = partition_by_state(in_window(prs, cutoff), state)
+    shortlist = in_window(prs, cutoff)
+    moved = with_activity(session, shortlist, cutoff)
+    new, changed, unchanged = partition_by_state(moved, state)
     print(f"{len(items)} open PRs in {org}, {len(prs)} from contributors across "
-          f"{len(repos)} repos: {len(new)} new, {len(changed)} changed since last "
-          f"reported, {len(unchanged)} unchanged (skipped).")
+          f"{len(repos)} repos: {len(shortlist) - len(moved)} updated with no activity "
+          f"(skipped), {len(new)} new, {len(changed)} changed since last reported, "
+          f"{len(unchanged)} unchanged (skipped).")
 
     messages, coverage = build_messages(new, changed, len(prs), window_hours, now,
                                         truncated)

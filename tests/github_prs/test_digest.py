@@ -88,10 +88,79 @@ class TestWindow(unittest.TestCase):
         self.assertEqual(len(digest.in_window([old], CUTOFF)), 1)
 
 
+def commented_at_update(session, item):
+    """A timeline whose one comment is what moved `updated_at`."""
+    return [{"event": "commented", "created_at": item["updated_at"]}]
+
+
+class TestActivity(unittest.TestCase):
+    """A shortlisted PR counts only if its timeline shows it moved inside the window."""
+
+    def moved(self, item, timeline):
+        with mock.patch.object(digest, "fetch_timeline", return_value=timeline):
+            return digest.with_activity(None, [item], CUTOFF)
+
+    def test_a_pr_retargeted_by_a_deleted_base_branch_is_dropped(self):
+        retargeted = pr(1, created="2025-05-05T00:00:00Z", updated="2026-09-24T09:00:00Z")
+        old_commit = {"event": "committed", "committer": {"date": "2025-05-07T22:37:09Z"}}
+        self.assertEqual(self.moved(retargeted, [old_commit]), [])
+
+    def test_a_comment_inside_the_window_keeps_the_pr_and_dates_it(self):
+        item = pr(1, created="2025-05-05T00:00:00Z", updated="2026-09-24T09:00:00Z")
+        comment = {"event": "commented", "created_at": "2026-09-24T08:00:00Z"}
+        self.assertEqual([p["last_activity"] for p in self.moved(item, [comment])],
+                         ["2026-09-24T08:00:00Z"])
+
+    def test_a_mention_from_elsewhere_is_not_activity(self):
+        item = pr(1, created="2025-05-05T00:00:00Z", updated="2026-09-24T09:00:00Z")
+        for kind in sorted(digest.PASSIVE_EVENTS):
+            with self.subTest(kind=kind):
+                event = {"event": kind, "created_at": "2026-09-24T09:00:00Z"}
+                self.assertEqual(self.moved(item, [event]), [])
+
+    def test_each_kind_of_event_is_dated_from_its_own_field(self):
+        item = pr(1, created="2025-05-05T00:00:00Z", updated="2026-09-24T09:00:00Z")
+        for event in ({"event": "reviewed", "submitted_at": "2026-09-24T09:00:00Z"},
+                      {"event": "committed", "committer": {"date": "2026-09-24T09:00:00Z"}},
+                      {"event": "line-commented",
+                       "comments": [{"created_at": "2026-09-20T09:00:00Z"},
+                                    {"created_at": "2026-09-24T09:00:00Z"}]},
+                      {"event": "labeled", "created_at": "2026-09-24T09:00:00Z"}):
+            with self.subTest(event=event["event"]):
+                self.assertEqual([p["last_activity"] for p in self.moved(item, [event])],
+                                 ["2026-09-24T09:00:00Z"])
+
+    def test_a_pr_opened_inside_the_window_counts_with_an_empty_timeline(self):
+        item = pr(1, created="2026-09-24T08:00:00Z")
+        self.assertEqual([p["last_activity"] for p in self.moved(item, [])],
+                         ["2026-09-24T08:00:00Z"])
+
+    def test_a_reported_pr_retargeted_since_stays_unchanged(self):
+        comment = {"event": "commented", "created_at": "2026-09-24T08:00:00Z"}
+        reported = self.moved(pr(1, created="2025-05-05T00:00:00Z",
+                                 updated="2026-09-24T08:00:00Z"), [comment])
+        state = {"version": digest.STATE_VERSION,
+                 "seen": {digest.pr_id(reported[0]):
+                          {"last_activity": digest.activity_key(reported[0])}}}
+        retargeted = self.moved(pr(1, created="2025-05-05T00:00:00Z",
+                                   updated="2026-09-24T11:00:00Z"), [comment])
+        _, changed, unchanged = digest.partition_by_state(retargeted, state)
+        self.assertEqual((len(changed), len(unchanged)), (0, 1))
+
+    def test_the_timeline_is_read_to_its_last_page(self):
+        pages = [[{"event": "commented"}] * digest.PER_PAGE, [{"event": "labeled"}]]
+        with mock.patch.object(digest, "fetch_json", side_effect=pages) as fetch:
+            events = digest.fetch_timeline(None, pr(7))
+        self.assertEqual(len(events), digest.PER_PAGE + 1)
+        self.assertEqual(fetch.call_args.args[1],
+                         "https://api.github.com/repos/session-foundation/session-android"
+                         "/issues/7/timeline")
+
+
 class TestPartitionByState(unittest.TestCase):
     def state(self, *records):
         return {"version": digest.STATE_VERSION,
-                "seen": {key: {"updated_at": stamp} for key, stamp in records}}
+                "seen": {key: {"last_activity": stamp} for key, stamp in records}}
 
     def test_a_pr_never_reported_is_new(self):
         new, changed, unchanged = digest.partition_by_state([pr(1)], digest.empty_state())
@@ -363,6 +432,7 @@ class TestPosting(unittest.TestCase):
                                   lambda session, org: set(map(digest.repo_name, self.PRS))), \
                 mock.patch.object(digest, "search_open_prs",
                                   lambda session, org: (self.PRS, False)), \
+                mock.patch.object(digest, "fetch_timeline", commented_at_update), \
                 mock.patch.object(digest, "datetime", frozen_datetime(NOW)), \
                 mock.patch.object(discord, "post_to_discord", post), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -469,6 +539,7 @@ class TestAcrossRuns(unittest.TestCase):
                 mock.patch.object(digest, "fetch_repos",
                                   lambda session, org: set(map(digest.repo_name, prs))), \
                 mock.patch.object(digest, "search_open_prs", search), \
+                mock.patch.object(digest, "fetch_timeline", commented_at_update), \
                 mock.patch.object(digest, "datetime", Clock), \
                 mock.patch.object(discord, "post_to_discord", post), \
                 contextlib.redirect_stdout(io.StringIO()):
