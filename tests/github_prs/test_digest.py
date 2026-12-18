@@ -125,6 +125,8 @@ class TestActivity(unittest.TestCase):
                       {"event": "line-commented",
                        "comments": [{"created_at": "2026-09-20T09:00:00Z"},
                                     {"created_at": "2026-09-24T09:00:00Z"}]},
+                      {"event": "commit-commented",
+                       "comments": [{"created_at": "2026-09-24T09:00:00Z"}]},
                       {"event": "labeled", "created_at": "2026-09-24T09:00:00Z"}):
             with self.subTest(event=event["event"]):
                 self.assertEqual([p["last_activity"] for p in self.moved(item, [event])],
@@ -173,6 +175,19 @@ class TestPartitionByState(unittest.TestCase):
             [item], self.state((digest.pr_id(item), "2026-09-20T09:00:00Z")))
         self.assertEqual([p["number"] for p in changed], [1])
         self.assertEqual((new, unchanged), ([], []))
+
+    def test_a_record_holding_only_updated_at_is_unchanged_until_the_pr_moves_past_it(self):
+        item = pr(1, created="2025-05-05T00:00:00Z", updated="2026-09-24T11:00:00Z",
+                  last_activity="2026-09-24T08:00:00Z")
+        for recorded, outcome in (("2026-09-24T09:00:00Z", "unchanged"),
+                                  ("2026-09-24T08:00:00Z", "unchanged"),
+                                  ("2026-09-24T07:00:00Z", "changed"),
+                                  (None, "changed")):
+            with self.subTest(recorded=recorded):
+                state = {"version": digest.STATE_VERSION,
+                         "seen": {digest.pr_id(item): {"updated_at": recorded}}}
+                _, changed, unchanged = digest.partition_by_state([item], state)
+                self.assertEqual(len(changed if outcome == "changed" else unchanged), 1)
 
     def test_an_entry_that_is_not_an_object_counts_as_new(self):
         item = pr(1)

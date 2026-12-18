@@ -219,7 +219,7 @@ def event_times(event):
     """
     if event.get("event") == "committed":
         return [(event.get("committer") or {}).get("date")]
-    if event.get("event") == "line-commented":
+    if event.get("event") in ("line-commented", "commit-commented"):
         return [comment.get("created_at") for comment in event.get("comments") or []]
     return [event.get("submitted_at") or event.get("created_at")]
 
@@ -276,11 +276,23 @@ def partition_by_state(prs, state):
         # Anything but an object (a hand edit) counts as unseen rather than crashing daily.
         if not isinstance(previous, dict):
             new.append(pr)
-        elif previous.get("last_activity") != activity_key(pr):
+        elif moved_since_report(previous, pr):
             changed.append(pr)
         else:
             unchanged.append(pr)
     return new, changed, unchanged
+
+
+def moved_since_report(previous, pr):
+    """Whether the PR moved after the report `previous` records."""
+    if "last_activity" in previous:
+        return previous["last_activity"] != activity_key(pr)
+    # A record from before `last_activity` holds the PR's `updated_at` at the report,
+    # which is never earlier than the last activity that report covered.
+    try:
+        return parse_time(previous.get("updated_at")) < parse_time(activity_key(pr))
+    except (TypeError, ValueError):
+        return True
 
 
 def window_start(state, now, window_hours, retention_days=DEFAULT_RETENTION_DAYS):
