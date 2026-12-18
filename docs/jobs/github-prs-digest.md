@@ -28,18 +28,22 @@ moved since. A PR that has not moved is left out entirely, however wide the wind
 backlog line counts every open contributor PR regardless, so a quiet day still says how
 much is waiting.
 
+## What counts as moving
+
+`updated_at` moves on changes nobody made to the PR: deleting a base branch retargets
+every open PR on it, and leaves no event on their timelines. So `updated_at` only
+shortlists; the digest then reads each shortlisted PR's timeline, one request per 100
+events, and keeps the PR only if an event other than a mention, subscription or
+cross-reference falls inside the window. A commit counts at its committer date, so one
+committed before the window and only pushed inside it is missed. Editing a PR's
+description leaves no timeline event either, and does not count.
+
 ## Weekdays, and the state file
 
 The queue runs `Mon..Fri`, so Monday's run has to cover the weekend — hence a 72-hour
 window rather than a daily one. That window overlaps itself by two days on every run,
 and [`--state`](../../src/session_ops/github_prs/digest.py) is what stops the overlap being noise: it records
-which PRs reached Discord and what each one's `updated_at` was at the time.
-
-`updated_at` moves on *any* change, including one that touches several PRs at once — a
-label sweep, a base branch renamed — so those resurface once even though nobody worked
-on them. The accurate alternative is the head SHA and the comment counts, which are not
-in the search result and cost a request per PR that moved; this is the cheaper half of
-that trade, taken deliberately.
+which PRs reached Discord and when each one last moved.
 
 Only what Discord accepted is recorded, so a run that fails on its second message
 re-reports that message's PRs on the next run rather than losing them. Every way of
